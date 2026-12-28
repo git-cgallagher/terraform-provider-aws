@@ -25,6 +25,34 @@ resource "aws_directoryservicedata_group" "example" {
 }
 ```
 
+### Other Attributes
+
+```terraform
+resource "aws_directoryservicedata_group" "example" {
+  directory_id     = "d-1234567890"
+  sam_account_name = "app-admins"
+
+  other_attributes = {
+    description = "Administrators of the application"
+    displayName = "Application administrators"
+    mail        = "app-admins@example.com"
+  }
+}
+```
+
+The keys of `other_attributes` are LDAP display names, matched without regard to letter case:
+
+| Key | Value |
+| --- | --- |
+| `description` | Description |
+| `displayName` | Display name |
+| `facsimileTelephoneNumber` | Fax number |
+| `info` | Notes |
+| `mail` | Email address |
+| `wWWHomePage` | Web page |
+
+Terraform manages only the attributes in the map and leaves any others alone. To remove an attribute from the group, remove its key. Values can't be empty.
+
 ## Argument Reference
 
 The following arguments are required:
@@ -36,6 +64,7 @@ The following arguments are optional:
 
 * `group_scope` - (Optional) Scope of the AD group. Valid values are `DomainLocal`, `Global`, `Universal`, and `BuiltinLocal`. If omitted, the value is read from AWS. See [AD group scopes](https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/understand-security-groups#group-scope) for scope restrictions.
 * `group_type` - (Optional) Type of the AD group. Valid values are `Distribution` and `Security`. If omitted, the value is read from AWS. See [AD group types](https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/understand-security-groups#how-active-directory-security-groups-work).
+* `other_attributes` - (Optional) Map of further directory attributes to their values. See [Other Attributes](#other-attributes).
 * `region` - (Optional) Region where the group is managed. Defaults to the provider region.
 
 Changes to `group_scope` and `group_type` in the same apply are sent to AWS as separate requests, with the scope updated first.
@@ -92,3 +121,5 @@ Using `terraform import`, import Directory Service Data Group using the director
 ```console
 % terraform import aws_directoryservicedata_group.example d-1234567890,example-group
 ```
+
+-> **NOTE:** An import reads every supported attribute that has a value. The next plan then removes any that the configuration leaves out, so add the ones to keep to the configuration and review the plan before applying it.
