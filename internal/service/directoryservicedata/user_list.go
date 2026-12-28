@@ -78,7 +78,7 @@ func (l *userListResource) List(ctx context.Context, request list.ListRequest, s
 			var out *directoryservicedata.DescribeUserOutput
 			if request.IncludeResource {
 				var err error
-				out, err = findUserByTwoPartKey(ctx, conn, directoryID, samAccountName)
+				out, err = findUserByTwoPartKey(ctx, conn, directoryID, samAccountName, allUserOtherAttributeNames()...)
 				if retry.NotFound(err) {
 					continue
 				}
@@ -101,6 +101,7 @@ func (l *userListResource) List(ctx context.Context, request list.ListRequest, s
 					if result.Diagnostics.HasError() {
 						return
 					}
+					data.flattenOtherAttributes(ctx, out.OtherAttributes, true)
 				}
 
 				result.DisplayName = samAccountName

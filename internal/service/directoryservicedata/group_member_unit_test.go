@@ -5,10 +5,12 @@ package directoryservicedata
 
 import (
 	"maps"
+	"slices"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awstypes "github.com/aws/aws-sdk-go-v2/service/directoryservicedata/types"
+	"github.com/hashicorp/terraform-provider-aws/names"
 )
 
 func TestGroupMemberImportIDParse(t *testing.T) {
@@ -22,18 +24,18 @@ func TestGroupMemberImportIDParse(t *testing.T) {
 		"three parts": {
 			id: "d-1234567890,app-admins,jane.doe",
 			expected: map[string]any{
-				"directory_id": "d-1234567890",
-				"group_name":   "app-admins",
-				"member_name":  "jane.doe",
+				"directory_id":      "d-1234567890",
+				names.AttrGroupName: "app-admins",
+				"member_name":       "jane.doe",
 			},
 		},
 		"four parts": {
 			id: "d-1234567890,app-admins,jane.doe,trusted.example.com",
 			expected: map[string]any{
-				"directory_id": "d-1234567890",
-				"group_name":   "app-admins",
-				"member_name":  "jane.doe",
-				"member_realm": "trusted.example.com",
+				"directory_id":      "d-1234567890",
+				names.AttrGroupName: "app-admins",
+				"member_name":       "jane.doe",
+				"member_realm":      "trusted.example.com",
 			},
 		},
 		"two parts":  {id: "d-1234567890,app-admins", wantErr: true},
@@ -137,5 +139,47 @@ func TestFindMemberBySAMAccountName(t *testing.T) {
 
 	if got := findMemberBySAMAccountName(nil, "jane.doe"); got != nil {
 		t.Errorf("expected no match in an empty page, got %v", got)
+	}
+}
+
+func TestMemberNames(t *testing.T) {
+	t.Parallel()
+
+	members := []awstypes.Member{
+		{SAMAccountName: aws.String("jane.doe")},
+		{SAMAccountName: aws.String("john.doe")},
+	}
+
+	add, remove := diffMemberNames(members, []string{"Jane.Doe", "new.user"})
+	if want := []string{"new.user"}; !slices.Equal(add, want) {
+		t.Errorf("add = %v, want %v", add, want)
+	}
+	if want := []string{"john.doe"}; !slices.Equal(remove, want) {
+		t.Errorf("remove = %v, want %v", remove, want)
+	}
+
+	if got, want := refreshMemberNames([]string{"Jane.Doe", "gone.user"}, members), []string{"Jane.Doe", "john.doe"}; !slices.Equal(got, want) {
+		t.Errorf("refreshMemberNames = %v, want %v", got, want)
+	}
+}
+
+func TestGroupMembersExclusiveImportIDParse(t *testing.T) {
+	t.Parallel()
+
+	for id, want := range map[string]map[string]any{
+		"d-1234567890,app-admins":                     {"directory_id": "d-1234567890", names.AttrGroupName: "app-admins"},
+		"d-1234567890,app-admins,trusted.example.com": {"directory_id": "d-1234567890", names.AttrGroupName: "app-admins", "member_realm": "trusted.example.com"},
+		"d-1234567890":                                nil,
+		"d-1234567890,":                               nil,
+		"d-1234567890,a,b,c":                          nil,
+		"d-1234567890,group,":                         nil,
+	} {
+		_, got, err := groupMembersExclusiveImportID{}.Parse(id)
+		if (err != nil) != (want == nil) {
+			t.Errorf("Parse(%q) error = %v", id, err)
+		}
+		if !maps.Equal(got, want) {
+			t.Errorf("Parse(%q) = %v, want %v", id, got, want)
+		}
 	}
 }

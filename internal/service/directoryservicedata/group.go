@@ -5,6 +5,8 @@ package directoryservicedata
 
 import (
 	"context"
+	"maps"
+	"slices"
 
 	"github.com/YakDriver/regexache"
 	"github.com/YakDriver/smarterr"
@@ -77,6 +79,11 @@ func (r *groupResource) Schema(ctx context.Context, req resource.SchemaRequest, 
 				Computed:   true,
 				CustomType: fwtypes.StringEnumType[awstypes.GroupType](),
 			},
+			"other_attributes": schema.MapAttribute{
+				CustomType: fwtypes.MapOfStringType,
+				Optional:   true,
+				Validators: otherAttributesValidators(groupOtherAttributeNames),
+			},
 			"sam_account_name": schema.StringAttribute{
 				Required: true,
 				Validators: []validator.String{
@@ -132,7 +139,16 @@ func (r *groupResource) Create(ctx context.Context, req resource.CreateRequest, 
 		return
 	}
 
+	// Save the group first: if setting the other attributes fails, the group
+	// exists and Terraform must know about it.
 	smerr.AddEnrich(ctx, &resp.Diagnostics, resp.State.Set(ctx, plan))
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	if err := updateGroupOtherAttributes(ctx, conn, plan, groupResourceModel{}); err != nil {
+		smerr.AddError(ctx, &resp.Diagnostics, err, smerr.ID, id)
+	}
 }
 
 func (r *groupResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -144,7 +160,14 @@ func (r *groupResource) Read(ctx context.Context, req resource.ReadRequest, resp
 		return
 	}
 
-	out, err := findGroupByTwoPartKey(ctx, conn, state.DirectoryID.ValueString(), state.SAMAccountName.ValueString())
+	// Only an import has no SID in state.
+	importing := state.SID.IsNull()
+	otherAttributes := slices.Sorted(maps.Keys(state.OtherAttributes.Elements()))
+	if importing {
+		otherAttributes = groupOtherAttributeNames
+	}
+
+	out, err := findGroupByTwoPartKey(ctx, conn, state.DirectoryID.ValueString(), state.SAMAccountName.ValueString(), otherAttributes...)
 
 	if retry.NotFound(err) {
 		resp.Diagnostics.Append(fwdiag.NewResourceNotFoundWarningDiagnostic(err))
@@ -160,6 +183,8 @@ func (r *groupResource) Read(ctx context.Context, req resource.ReadRequest, resp
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
+	state.OtherAttributes = refreshOtherAttributes(ctx, state.OtherAttributes, out.OtherAttributes, groupOtherAttributeNames, importing)
 
 	smerr.AddEnrich(ctx, &resp.Diagnostics, resp.State.Set(ctx, &state))
 }
@@ -218,6 +243,11 @@ func (r *groupResource) Update(ctx context.Context, req resource.UpdateRequest, 
 				return
 			}
 		}
+
+		if err := updateGroupOtherAttributes(ctx, conn, plan, state); err != nil {
+			smerr.AddError(ctx, &resp.Diagnostics, err, smerr.ID, id)
+			return
+		}
 	}
 
 	out, err := findGroupByTwoPartKey(ctx, conn, plan.DirectoryID.ValueString(), plan.SAMAccountName.ValueString())
@@ -260,10 +290,48 @@ func (r *groupResource) Delete(ctx context.Context, req resource.DeleteRequest, 
 	}
 }
 
-func findGroupByTwoPartKey(ctx context.Context, conn *directoryservicedata.Client, directoryID, samAccountName string) (*directoryservicedata.DescribeGroupOutput, error) {
+// updateGroupOtherAttributes sets the attributes that differ between plan and
+// state, and removes those that are only in state.
+func updateGroupOtherAttributes(ctx context.Context, conn *directoryservicedata.Client, plan, state groupResourceModel) error {
+	managed := uniqueAttributeNames(
+		slices.Sorted(maps.Keys(plan.OtherAttributes.Elements())),
+		slices.Sorted(maps.Keys(state.OtherAttributes.Elements())),
+	)
+	if len(managed) == 0 {
+		return nil
+	}
+
+	directoryID, samAccountName := plan.DirectoryID.ValueString(), plan.SAMAccountName.ValueString()
+	out, err := findGroupByTwoPartKey(ctx, conn, directoryID, samAccountName, managed...)
+	if err != nil {
+		return smarterr.NewError(err)
+	}
+
+	want := stringAttributeValues(expandOtherAttributes(plan.OtherAttributes))
+	for updateType, attributes := range otherAttributeUpdates(out.OtherAttributes, want, managed) {
+		input := directoryservicedata.UpdateGroupInput{
+			ClientToken:     aws.String(create.UniqueId(ctx)),
+			DirectoryId:     aws.String(directoryID),
+			OtherAttributes: attributes,
+			SAMAccountName:  aws.String(samAccountName),
+			UpdateType:      updateType,
+		}
+
+		if _, err := conn.UpdateGroup(ctx, &input); err != nil {
+			return smarterr.NewError(err)
+		}
+	}
+
+	return nil
+}
+
+// findGroupByTwoPartKey returns a group with the named other attributes, which
+// the API leaves out unless they're requested.
+func findGroupByTwoPartKey(ctx context.Context, conn *directoryservicedata.Client, directoryID, samAccountName string, otherAttributes ...string) (*directoryservicedata.DescribeGroupOutput, error) {
 	input := directoryservicedata.DescribeGroupInput{
-		DirectoryId:    aws.String(directoryID),
-		SAMAccountName: aws.String(samAccountName),
+		DirectoryId:     aws.String(directoryID),
+		OtherAttributes: otherAttributes,
+		SAMAccountName:  aws.String(samAccountName),
 	}
 
 	out, err := conn.DescribeGroup(ctx, &input)
@@ -285,6 +353,7 @@ type groupResourceModel struct {
 	DistinguishedName types.String                            `tfsdk:"distinguished_name"`
 	GroupScope        fwtypes.StringEnum[awstypes.GroupScope] `tfsdk:"group_scope"`
 	GroupType         fwtypes.StringEnum[awstypes.GroupType]  `tfsdk:"group_type"`
+	OtherAttributes   fwtypes.MapOfString                     `tfsdk:"other_attributes" autoflex:"-"`
 	SAMAccountName    types.String                            `tfsdk:"sam_account_name"`
 	SID               types.String                            `tfsdk:"sid"`
 }
