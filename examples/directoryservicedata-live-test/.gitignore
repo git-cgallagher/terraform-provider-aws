@@ -1,0 +1,4 @@
+.work/
+*.tfplan
+*.tfstate
+*.tfstate.*
