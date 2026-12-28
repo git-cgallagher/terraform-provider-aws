@@ -4,10 +4,13 @@
 package directoryservicedata
 
 var (
-	FindUserByTwoPartKey         = findUserByTwoPartKey
-	ResourceUser                 = newUserResource
-	FindGroupByTwoPartKey        = findGroupByTwoPartKey
-	ResourceGroup                = newGroupResource
-	FindGroupMemberByFourPartKey = findGroupMemberByFourPartKey
-	ResourceGroupMember          = newGroupMemberResource
+	FindUserByTwoPartKey           = findUserByTwoPartKey
+	ResourceUser                   = newUserResource
+	FindGroupByTwoPartKey          = findGroupByTwoPartKey
+	ResourceGroup                  = newGroupResource
+	FindGroupMemberByFourPartKey   = findGroupMemberByFourPartKey
+	ResourceGroupMember            = newGroupMemberResource
+	FindGroupMembersByThreePartKey = findGroupMembersByThreePartKey
+	GroupOtherAttributeNames       = groupOtherAttributeNames
+	UserOtherAttributeNames        = userOtherAttributeNames
 )

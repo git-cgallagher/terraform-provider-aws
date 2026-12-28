@@ -12,6 +12,8 @@ Manages a group membership in an AWS Directory Service directory. Each resource 
 
 ~> **NOTE:** Changing any argument removes the member from the group and adds the new one, because AWS has no API to update a membership.
 
+~> **NOTE:** Don't manage the same group with both this resource and [`aws_directoryservicedata_group_members_exclusive`](directoryservicedata_group_members_exclusive.html) unless the member is listed there too. Otherwise each apply undoes the other.
+
 -> **NOTE:** Directory Service Data allows 4 write requests per second per directory on Standard edition and 8 on Enterprise edition, with 10 concurrent requests. Large numbers of memberships in one configuration may be throttled; the provider retries throttled requests, and a lower `-parallelism` reduces them.
 
 ## Example Usage

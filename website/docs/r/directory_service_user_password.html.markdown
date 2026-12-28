@@ -18,6 +18,8 @@ The password is a [write-only argument](https://developer.hashicorp.com/terrafor
 
 -> **NOTE:** Destroying this resource doesn't change the password or disable the user. To disable or remove the user, manage it with `aws_directoryservicedata_user`.
 
+~> **NOTE:** Setting the password enables the user even when `aws_directoryservicedata_user` has `enabled = false`, so don't use both for one user.
+
 ## Example Usage
 
 ### Password from AWS Systems Manager Parameter Store

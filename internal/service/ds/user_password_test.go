@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"testing"
 	"time"
 
@@ -38,8 +39,8 @@ func TestUserPasswordImportIDParse(t *testing.T) {
 		"valid": {
 			id: "d-1234567890,jane.doe",
 			want: map[string]any{
-				"directory_id": "d-1234567890",
-				"user_name":    "jane.doe",
+				"directory_id":     "d-1234567890",
+				names.AttrUserName: "jane.doe",
 			},
 		},
 		"no separator": {
@@ -113,7 +114,7 @@ func TestAccDSUserPassword_basic(t *testing.T) {
 	}
 
 	rName := acctest.RandomWithPrefix(t, acctest.ResourcePrefix)
-	domainName := acctest.RandomDomainName(t)
+	domainName := testAccDirectoryDomainName(t)
 	userName := testAccUserPasswordUserName(t)
 	resourceName := "aws_directory_service_user_password.test"
 	userResourceName := "aws_directoryservicedata_user.test"
@@ -135,7 +136,7 @@ func TestAccDSUserPassword_basic(t *testing.T) {
 				Check: resource.ComposeAggregateTestCheckFunc(
 					testAccCheckUserPasswordExists(ctx, t, resourceName),
 					testAccCheckUserEnabled(ctx, t, userResourceName, true),
-					resource.TestCheckResourceAttrPair(resourceName, "directory_id", "aws_directory_service_directory.test", names.AttrID),
+					resource.TestMatchResourceAttr(resourceName, "directory_id", regexache.MustCompile(`^d-[0-9a-f]{10}$`)),
 					resource.TestCheckResourceAttr(resourceName, names.AttrUserName, userName),
 					resource.TestCheckResourceAttr(resourceName, "password_wo_version", "1"),
 					resource.TestCheckNoResourceAttr(resourceName, "password_wo"),
@@ -171,7 +172,7 @@ func TestAccDSUserPassword_rotate(t *testing.T) {
 	}
 
 	rName := acctest.RandomWithPrefix(t, acctest.ResourcePrefix)
-	domainName := acctest.RandomDomainName(t)
+	domainName := testAccDirectoryDomainName(t)
 	userName := testAccUserPasswordUserName(t)
 	resourceName := "aws_directory_service_user_password.test"
 	firstPassword, secondPassword, thirdPassword := testAccUserPasswordValue(t), testAccUserPasswordValue(t), testAccUserPasswordValue(t)
@@ -228,7 +229,7 @@ func TestAccDSUserPassword_disappears_user(t *testing.T) {
 	}
 
 	rName := acctest.RandomWithPrefix(t, acctest.ResourcePrefix)
-	domainName := acctest.RandomDomainName(t)
+	domainName := testAccDirectoryDomainName(t)
 	userName := testAccUserPasswordUserName(t)
 	resourceName := "aws_directory_service_user_password.test"
 	userResourceName := "aws_directoryservicedata_user.test"
@@ -273,7 +274,7 @@ func TestAccDSUserPassword_userReplaced(t *testing.T) {
 	}
 
 	rName := acctest.RandomWithPrefix(t, acctest.ResourcePrefix)
-	domainName := acctest.RandomDomainName(t)
+	domainName := testAccDirectoryDomainName(t)
 	userName := testAccUserPasswordUserName(t)
 	resourceName := "aws_directory_service_user_password.test"
 	userResourceName := "aws_directoryservicedata_user.test"
@@ -322,7 +323,7 @@ func TestAccDSUserPassword_invalidPassword(t *testing.T) {
 	}
 
 	rName := acctest.RandomWithPrefix(t, acctest.ResourcePrefix)
-	domainName := acctest.RandomDomainName(t)
+	domainName := testAccDirectoryDomainName(t)
 	userName := testAccUserPasswordUserName(t)
 
 	acctest.ParallelTest(ctx, t, resource.TestCase{
@@ -341,6 +342,93 @@ func TestAccDSUserPassword_invalidPassword(t *testing.T) {
 				// Too short and too simple for the directory's default complexity rules.
 				Config:      testAccUserPasswordConfig_basic(rName, domainName, userName, "abc", 1),
 				ExpectError: regexache.MustCompile(`InvalidPasswordException`),
+			},
+		},
+	})
+}
+
+// A rejected rotation must not record the new version, or the retry would plan nothing.
+func TestAccDSUserPassword_rotateInvalid(t *testing.T) {
+	ctx := acctest.Context(t)
+	if testing.Short() {
+		t.Skip("skipping long-running test in short mode")
+	}
+
+	rName := acctest.RandomWithPrefix(t, acctest.ResourcePrefix)
+	domainName := testAccDirectoryDomainName(t)
+	userName := testAccUserPasswordUserName(t)
+	resourceName := "aws_directory_service_user_password.test"
+	password := testAccUserPasswordValue(t)
+
+	acctest.ParallelTest(ctx, t, resource.TestCase{
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+			tfversion.SkipBelow(tfversion.Version1_11_0),
+		},
+		PreCheck: func() {
+			acctest.PreCheck(ctx, t)
+			acctest.PreCheckDirectoryService(ctx, t)
+		},
+		ErrorCheck:               acctest.ErrorCheck(t, names.DSServiceID),
+		ProtoV5ProviderFactories: acctest.ProtoV5ProviderFactories,
+		CheckDestroy:             acctest.CheckDestroyNoop,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccUserPasswordConfig_basic(rName, domainName, userName, password, 1),
+			},
+			{
+				Config:      testAccUserPasswordConfig_basic(rName, domainName, userName, "abc", 2),
+				ExpectError: regexache.MustCompile(`InvalidPasswordException`),
+			},
+			{
+				Config: testAccUserPasswordConfig_basic(rName, domainName, userName, password, 1),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectEmptyPlan(),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "password_wo_version", "1"),
+				),
+			},
+			{
+				Config: testAccUserPasswordConfig_basic(rName, domainName, userName, testAccUserPasswordValue(t), 2),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "password_wo_version", "2"),
+				),
+			},
+		},
+	})
+}
+
+func TestAccDSUserPassword_userNotFound(t *testing.T) {
+	ctx := acctest.Context(t)
+	if testing.Short() {
+		t.Skip("skipping long-running test in short mode")
+	}
+
+	rName := acctest.RandomWithPrefix(t, acctest.ResourcePrefix)
+	domainName := testAccDirectoryDomainName(t)
+
+	acctest.ParallelTest(ctx, t, resource.TestCase{
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+			tfversion.SkipBelow(tfversion.Version1_11_0),
+		},
+		PreCheck: func() {
+			acctest.PreCheck(ctx, t)
+			acctest.PreCheckDirectoryService(ctx, t)
+		},
+		ErrorCheck:               acctest.ErrorCheck(t, names.DSServiceID),
+		ProtoV5ProviderFactories: acctest.ProtoV5ProviderFactories,
+		CheckDestroy:             acctest.CheckDestroyNoop,
+		Steps: []resource.TestStep{
+			{
+				Config:      testAccUserPasswordConfig_userNotFound(rName, domainName),
+				ExpectError: regexache.MustCompile(`UserDoesNotExistException|EntityDoesNotExistException`),
 			},
 		},
 	})
@@ -449,7 +537,45 @@ func testAccCheckUserRecreated(ctx context.Context, t *testing.T, name string) r
 	}
 }
 
-func testAccUserPasswordConfig_basic(rName, domainName, userName, password string, version int) string {
+// Environment variables that name an existing AWS Managed Microsoft AD for the
+// acceptance tests to share. A directory takes about half an hour to create, so
+// sharing one makes it practical to run many user and group tests at once. The
+// directory must be in the default Region and have Directory Service Data access
+// enabled. Set both or neither.
+const (
+	envVarSharedDirectoryID     = "TF_ACC_DIRECTORY_SERVICE_DIRECTORY_ID"
+	envVarSharedDirectoryDomain = "TF_ACC_DIRECTORY_SERVICE_DOMAIN_NAME"
+)
+
+// testAccDirectoryDomainName returns the domain name of the shared directory, or
+// a random one for a directory that the test creates.
+func testAccDirectoryDomainName(t *testing.T) string {
+	t.Helper()
+
+	if os.Getenv(envVarSharedDirectoryID) == "" {
+		return acctest.RandomDomainName(t)
+	}
+
+	// Failing beats skipping here: a skipped test looks like a passing run.
+	domainName := os.Getenv(envVarSharedDirectoryDomain)
+	if domainName == "" {
+		t.Fatalf("%s must be set together with %s", envVarSharedDirectoryDomain, envVarSharedDirectoryID)
+	}
+
+	return domainName
+}
+
+// testAccDirectoryConfig sets local.directory_id to the shared directory, or to
+// a new AWS Managed Microsoft AD.
+func testAccDirectoryConfig(rName, domainName string) string {
+	if directoryID := os.Getenv(envVarSharedDirectoryID); directoryID != "" {
+		return fmt.Sprintf(`
+locals {
+  directory_id = %[1]q
+}
+`, directoryID)
+	}
+
 	return acctest.ConfigCompose(
 		acctest.ConfigVPCWithSubnets(rName, 2),
 		fmt.Sprintf(`
@@ -466,17 +592,46 @@ resource "aws_directory_service_directory" "test" {
   }
 }
 
+locals {
+  directory_id = aws_directory_service_directory.test.id
+}
+`, domainName),
+	)
+}
+
+func testAccUserPasswordConfig_basic(rName, domainName, userName, password string, version int) string {
+	return acctest.ConfigCompose(
+		testAccDirectoryConfig(rName, domainName),
+		fmt.Sprintf(`
 resource "aws_directoryservicedata_user" "test" {
-  directory_id     = aws_directory_service_directory.test.id
-  sam_account_name = %[2]q
+  directory_id     = local.directory_id
+  sam_account_name = %[1]q
 }
 
 resource "aws_directory_service_user_password" "test" {
-  directory_id        = aws_directory_service_directory.test.id
+  directory_id        = local.directory_id
   user_name           = aws_directoryservicedata_user.test.sam_account_name
-  password_wo         = %[3]q
-  password_wo_version = %[4]d
+  password_wo         = %[2]q
+  password_wo_version = %[3]d
 }
-`, domainName, userName, password, version),
+`, userName, password, version),
+	)
+}
+
+func testAccUserPasswordConfig_userNotFound(rName, domainName string) string {
+	return acctest.ConfigCompose(
+		testAccDirectoryConfig(rName, domainName),
+		`
+resource "aws_directory_service_user_password" "test" {
+  directory_id        = local.directory_id
+  user_name           = "tf-acc-no-such-user"
+  password_wo         = "Example-Not-Secret-1"
+  password_wo_version = 1
+
+  timeouts {
+    create = "30s"
+  }
+}
+`,
 	)
 }

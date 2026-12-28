@@ -5,12 +5,16 @@ package directoryservicedata
 
 import (
 	"context"
+	"maps"
+	"slices"
 
 	"github.com/YakDriver/regexache"
 	"github.com/YakDriver/smarterr"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/directoryservicedata"
 	awstypes "github.com/aws/aws-sdk-go-v2/service/directoryservicedata/types"
+	"github.com/hashicorp/terraform-plugin-framework-validators/boolvalidator"
+	"github.com/hashicorp/terraform-plugin-framework-validators/setvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -24,6 +28,7 @@ import (
 	intflex "github.com/hashicorp/terraform-provider-aws/internal/flex"
 	"github.com/hashicorp/terraform-provider-aws/internal/framework"
 	"github.com/hashicorp/terraform-provider-aws/internal/framework/flex"
+	fwtypes "github.com/hashicorp/terraform-provider-aws/internal/framework/types"
 	"github.com/hashicorp/terraform-provider-aws/internal/retry"
 	"github.com/hashicorp/terraform-provider-aws/internal/smerr"
 	"github.com/hashicorp/terraform-provider-aws/internal/tfresource"
@@ -74,14 +79,25 @@ func (r *userResource) Schema(ctx context.Context, req resource.SchemaRequest, r
 					stringvalidator.LengthBetween(1, 256),
 				},
 			},
+			// The API can disable a user but not enable one: only a password reset
+			// does that. So true can't be honored, and null means "don't manage".
 			names.AttrEnabled: schema.BoolAttribute{
+				Optional: true,
 				Computed: true,
+				Validators: []validator.Bool{
+					boolvalidator.Equals(false),
+				},
 			},
 			"given_name": schema.StringAttribute{
 				Optional: true,
 				Validators: []validator.String{
 					stringvalidator.LengthBetween(1, 64),
 				},
+			},
+			"other_attributes": schema.MapAttribute{
+				CustomType: fwtypes.MapOfStringType,
+				Optional:   true,
+				Validators: otherAttributesValidators(userOtherAttributeNames),
 			},
 			"realm": schema.StringAttribute{
 				Computed: true,
@@ -94,6 +110,13 @@ func (r *userResource) Schema(ctx context.Context, req resource.SchemaRequest, r
 				},
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.RequiresReplace(),
+				},
+			},
+			"service_principal_names": schema.SetAttribute{
+				CustomType: fwtypes.SetOfStringType,
+				Optional:   true,
+				Validators: []validator.Set{
+					setvalidator.ValueStringsAre(stringvalidator.LengthAtLeast(1)),
 				},
 			},
 			"sid": schema.StringAttribute{
@@ -150,7 +173,16 @@ func (r *userResource) Create(ctx context.Context, req resource.CreateRequest, r
 		return
 	}
 
+	// Save the user first: if setting the other attributes fails, the user exists
+	// and Terraform must know about it.
 	smerr.AddEnrich(ctx, &resp.Diagnostics, resp.State.Set(ctx, plan))
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	if err := updateUserOtherAttributes(ctx, conn, plan, userResourceModel{}); err != nil {
+		smerr.AddError(ctx, &resp.Diagnostics, err, smerr.ID, id)
+	}
 }
 
 func (r *userResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -162,7 +194,14 @@ func (r *userResource) Read(ctx context.Context, req resource.ReadRequest, resp 
 		return
 	}
 
-	out, err := findUserByTwoPartKey(ctx, conn, state.DirectoryID.ValueString(), state.SAMAccountName.ValueString())
+	// Only an import has no SID in state.
+	importing := state.SID.IsNull()
+	otherAttributes := state.managedOtherAttributes()
+	if importing {
+		otherAttributes = allUserOtherAttributeNames()
+	}
+
+	out, err := findUserByTwoPartKey(ctx, conn, state.DirectoryID.ValueString(), state.SAMAccountName.ValueString(), otherAttributes...)
 
 	if retry.NotFound(err) {
 		resp.Diagnostics.Append(fwdiag.NewResourceNotFoundWarningDiagnostic(err))
@@ -178,6 +217,8 @@ func (r *userResource) Read(ctx context.Context, req resource.ReadRequest, resp 
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
+	state.flattenOtherAttributes(ctx, out.OtherAttributes, importing)
 
 	smerr.AddEnrich(ctx, &resp.Diagnostics, resp.State.Set(ctx, &state))
 }
@@ -266,6 +307,25 @@ func (r *userResource) Update(ctx context.Context, req resource.UpdateRequest, r
 				return
 			}
 		}
+
+		if err := updateUserOtherAttributes(ctx, conn, plan, state); err != nil {
+			smerr.AddError(ctx, &resp.Diagnostics, err, smerr.ID, id)
+			return
+		}
+
+		// The only value that can be configured is false.
+		if !plan.Enabled.IsUnknown() && !plan.Enabled.Equal(state.Enabled) {
+			input := directoryservicedata.DisableUserInput{
+				ClientToken:    aws.String(create.UniqueId(ctx)),
+				DirectoryId:    plan.DirectoryID.ValueStringPointer(),
+				SAMAccountName: plan.SAMAccountName.ValueStringPointer(),
+			}
+
+			if _, err := conn.DisableUser(ctx, &input); err != nil {
+				smerr.AddError(ctx, &resp.Diagnostics, err, smerr.ID, id)
+				return
+			}
+		}
 	}
 
 	out, err := findUserByTwoPartKey(ctx, conn, plan.DirectoryID.ValueString(), plan.SAMAccountName.ValueString())
@@ -308,10 +368,54 @@ func (r *userResource) Delete(ctx context.Context, req resource.DeleteRequest, r
 	}
 }
 
-func findUserByTwoPartKey(ctx context.Context, conn *directoryservicedata.Client, directoryID, samAccountName string) (*directoryservicedata.DescribeUserOutput, error) {
+// allUserOtherAttributeNames returns every attribute to request with a user.
+func allUserOtherAttributeNames() []string {
+	return append(slices.Clone(userOtherAttributeNames), servicePrincipalNameAttribute)
+}
+
+// updateUserOtherAttributes sets the attributes that differ between plan and
+// state, and removes those that are only in state.
+func updateUserOtherAttributes(ctx context.Context, conn *directoryservicedata.Client, plan, state userResourceModel) error {
+	want := stringAttributeValues(expandOtherAttributes(plan.OtherAttributes))
+	if v := flex.ExpandFrameworkStringValueSet(ctx, plan.ServicePrincipalNames); len(v) > 0 {
+		want[servicePrincipalNameAttribute] = &awstypes.AttributeValueMemberSS{Value: v}
+	}
+
+	managed := uniqueAttributeNames(plan.managedOtherAttributes(), state.managedOtherAttributes())
+	if len(managed) == 0 {
+		return nil
+	}
+
+	directoryID, samAccountName := plan.DirectoryID.ValueString(), plan.SAMAccountName.ValueString()
+	out, err := findUserByTwoPartKey(ctx, conn, directoryID, samAccountName, managed...)
+	if err != nil {
+		return smarterr.NewError(err)
+	}
+
+	for updateType, attributes := range otherAttributeUpdates(out.OtherAttributes, want, managed) {
+		input := directoryservicedata.UpdateUserInput{
+			ClientToken:     aws.String(create.UniqueId(ctx)),
+			DirectoryId:     aws.String(directoryID),
+			OtherAttributes: attributes,
+			SAMAccountName:  aws.String(samAccountName),
+			UpdateType:      updateType,
+		}
+
+		if _, err := conn.UpdateUser(ctx, &input); err != nil {
+			return smarterr.NewError(err)
+		}
+	}
+
+	return nil
+}
+
+// findUserByTwoPartKey returns a user with the named other attributes, which the
+// API leaves out unless they're requested.
+func findUserByTwoPartKey(ctx context.Context, conn *directoryservicedata.Client, directoryID, samAccountName string, otherAttributes ...string) (*directoryservicedata.DescribeUserOutput, error) {
 	input := directoryservicedata.DescribeUserInput{
-		DirectoryId:    aws.String(directoryID),
-		SAMAccountName: aws.String(samAccountName),
+		DirectoryId:     aws.String(directoryID),
+		OtherAttributes: otherAttributes,
+		SAMAccountName:  aws.String(samAccountName),
 	}
 
 	out, err := conn.DescribeUser(ctx, &input)
@@ -331,16 +435,43 @@ func findUserByTwoPartKey(ctx context.Context, conn *directoryservicedata.Client
 
 type userResourceModel struct {
 	framework.WithRegionModel
-	DirectoryID       types.String `tfsdk:"directory_id"`
-	DistinguishedName types.String `tfsdk:"distinguished_name"`
-	EmailAddress      types.String `tfsdk:"email_address"`
-	Enabled           types.Bool   `tfsdk:"enabled"`
-	GivenName         types.String `tfsdk:"given_name"`
-	Realm             types.String `tfsdk:"realm"`
-	SAMAccountName    types.String `tfsdk:"sam_account_name"`
-	SID               types.String `tfsdk:"sid"`
-	Surname           types.String `tfsdk:"surname"`
-	UserPrincipalName types.String `tfsdk:"user_principal_name"`
+	DirectoryID           types.String        `tfsdk:"directory_id"`
+	DistinguishedName     types.String        `tfsdk:"distinguished_name"`
+	EmailAddress          types.String        `tfsdk:"email_address"`
+	Enabled               types.Bool          `tfsdk:"enabled"`
+	GivenName             types.String        `tfsdk:"given_name"`
+	OtherAttributes       fwtypes.MapOfString `tfsdk:"other_attributes" autoflex:"-"`
+	Realm                 types.String        `tfsdk:"realm"`
+	SAMAccountName        types.String        `tfsdk:"sam_account_name"`
+	ServicePrincipalNames fwtypes.SetOfString `tfsdk:"service_principal_names" autoflex:"-"`
+	SID                   types.String        `tfsdk:"sid"`
+	Surname               types.String        `tfsdk:"surname"`
+	UserPrincipalName     types.String        `tfsdk:"user_principal_name"`
+}
+
+// managedOtherAttributes returns the names of the other attributes that the
+// model manages.
+func (m userResourceModel) managedOtherAttributes() []string {
+	names := slices.Sorted(maps.Keys(m.OtherAttributes.Elements()))
+	if !m.ServicePrincipalNames.IsNull() {
+		names = append(names, servicePrincipalNameAttribute)
+	}
+
+	return names
+}
+
+// flattenOtherAttributes refreshes the attributes that the model manages. With
+// all set it takes every attribute that has a value, for an import or a list
+// result, where nothing says yet which attributes the configuration manages.
+func (m *userResourceModel) flattenOtherAttributes(ctx context.Context, attributes map[string]awstypes.AttributeValue, all bool) {
+	m.OtherAttributes = refreshOtherAttributes(ctx, m.OtherAttributes, attributes, userOtherAttributeNames, all)
+
+	servicePrincipalNames := flattenServicePrincipalNames(attributes)
+	if (all && len(servicePrincipalNames) > 0) || (!all && !m.ServicePrincipalNames.IsNull()) {
+		m.ServicePrincipalNames = flex.FlattenFrameworkStringValueSetOfStringLegacy(ctx, servicePrincipalNames)
+	} else if all {
+		m.ServicePrincipalNames = fwtypes.NewSetValueOfNull[types.String](ctx)
+	}
 }
 
 var (

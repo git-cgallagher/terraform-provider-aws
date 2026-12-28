@@ -151,13 +151,7 @@ func (r *groupMemberResource) Create(ctx context.Context, req resource.CreateReq
 		MemberRealm: fwflex.StringFromFramework(ctx, plan.MemberRealm),
 	}
 
-	// A group or user created moments earlier may not have replicated to the
-	// domain controller that serves this request yet. Retries reuse the same
-	// client token, which the API treats as the same request.
-	timeout := r.CreateTimeout(ctx, plan.Timeouts)
-	_, err := tfresource.RetryWhenIsA[*directoryservicedata.AddGroupMemberOutput, *awstypes.ResourceNotFoundException](ctx, timeout, func(ctx context.Context) (*directoryservicedata.AddGroupMemberOutput, error) {
-		return conn.AddGroupMember(ctx, &input)
-	})
+	err := addGroupMember(ctx, conn, &input, r.CreateTimeout(ctx, plan.Timeouts))
 
 	if errs.IsA[*awstypes.ConflictException](err) {
 		smerr.AddError(ctx, &resp.Diagnostics, smarterr.Errorf("%s is already a member of %s; import it with the ID %q to manage it: %w", memberName, groupName, id, err), smerr.ID, id)
@@ -239,11 +233,38 @@ func (r *groupMemberResource) Delete(ctx context.Context, req resource.DeleteReq
 	}
 }
 
+// addGroupMember adds a member to a group. A group or user created moments
+// earlier may not have replicated to the domain controller that serves the
+// request yet, so retry not found. Retries reuse the same client token, which
+// the API treats as the same request.
+func addGroupMember(ctx context.Context, conn *directoryservicedata.Client, input *directoryservicedata.AddGroupMemberInput, timeout time.Duration) error {
+	_, err := tfresource.RetryWhenIsA[*directoryservicedata.AddGroupMemberOutput, *awstypes.ResourceNotFoundException](ctx, timeout, func(ctx context.Context) (*directoryservicedata.AddGroupMemberOutput, error) {
+		return conn.AddGroupMember(ctx, input)
+	})
+
+	return smarterr.NewError(err)
+}
+
 // findGroupMemberByFourPartKey returns the direct member of a group. It lists the
 // group's members rather than the member's groups because only ListGroupMembers
 // documents MemberRealm as a filter for members from a trusted domain.
 // sAMAccountName matching is case-insensitive, as it is in Active Directory.
 func findGroupMemberByFourPartKey(ctx context.Context, conn *directoryservicedata.Client, directoryID, groupName, memberName, memberRealm string) (*awstypes.Member, error) {
+	members, err := findGroupMembersByThreePartKey(ctx, conn, directoryID, groupName, memberRealm)
+	if err != nil {
+		return nil, smarterr.NewError(err)
+	}
+
+	if member := findMemberBySAMAccountName(members, memberName); member != nil {
+		return member, nil
+	}
+
+	return nil, smarterr.NewError(&retry.NotFoundError{})
+}
+
+// findGroupMembersByThreePartKey returns all direct members of a group from one
+// realm, or from the directory's own domain when memberRealm is empty.
+func findGroupMembersByThreePartKey(ctx context.Context, conn *directoryservicedata.Client, directoryID, groupName, memberRealm string) ([]awstypes.Member, error) {
 	input := directoryservicedata.ListGroupMembersInput{
 		DirectoryId:    aws.String(directoryID),
 		SAMAccountName: aws.String(groupName),
@@ -252,6 +273,7 @@ func findGroupMemberByFourPartKey(ctx context.Context, conn *directoryservicedat
 		input.MemberRealm = aws.String(memberRealm)
 	}
 
+	var members []awstypes.Member
 	pages := directoryservicedata.NewListGroupMembersPaginator(conn, &input)
 	for pages.HasMorePages() {
 		page, err := pages.NextPage(ctx)
@@ -263,12 +285,10 @@ func findGroupMemberByFourPartKey(ctx context.Context, conn *directoryservicedat
 			return nil, smarterr.NewError(err)
 		}
 
-		if member := findMemberBySAMAccountName(page.Members, memberName); member != nil {
-			return member, nil
-		}
+		members = append(members, page.Members...)
 	}
 
-	return nil, smarterr.NewError(&retry.NotFoundError{})
+	return members, nil
 }
 
 func findMemberBySAMAccountName(members []awstypes.Member, samAccountName string) *awstypes.Member {

@@ -79,7 +79,7 @@ func (l *groupListResource) List(ctx context.Context, request list.ListRequest, 
 			var out *directoryservicedata.DescribeGroupOutput
 			if request.IncludeResource {
 				var err error
-				out, err = findGroupByTwoPartKey(ctx, conn, directoryID, samAccountName)
+				out, err = findGroupByTwoPartKey(ctx, conn, directoryID, samAccountName, groupOtherAttributeNames...)
 				if retry.NotFound(err) {
 					continue
 				}
@@ -102,6 +102,7 @@ func (l *groupListResource) List(ctx context.Context, request list.ListRequest, 
 					if result.Diagnostics.HasError() {
 						return
 					}
+					data.OtherAttributes = refreshOtherAttributes(ctx, data.OtherAttributes, out.OtherAttributes, groupOtherAttributeNames, true)
 				}
 				result.DisplayName = samAccountName
 			})

@@ -15,6 +15,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/directoryservicedata"
 	"github.com/hashicorp/terraform-provider-aws/internal/retry"
+	"github.com/hashicorp/terraform-provider-aws/names"
 )
 
 // listGroupMembersRequest records what the client sent, so tests can assert on
@@ -79,7 +80,7 @@ func errorHandler(statusCode int, errorType string) http.HandlerFunc {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("X-Amzn-ErrorType", errorType)
 		w.WriteHeader(statusCode)
-		json.NewEncoder(w).Encode(map[string]any{"message": "test error"}) //nolint:errcheck // just testing
+		json.NewEncoder(w).Encode(map[string]any{names.AttrMessage: "test error"}) //nolint:errcheck // just testing
 	}
 }
 

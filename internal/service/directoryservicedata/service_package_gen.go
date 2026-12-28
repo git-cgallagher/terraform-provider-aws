@@ -58,6 +58,21 @@ func (p *servicePackage) FrameworkResources(ctx context.Context) []*inttypes.Ser
 			},
 		},
 		{
+			Factory:  newGroupMembersExclusiveResource,
+			TypeName: "aws_directoryservicedata_group_members_exclusive",
+			Name:     "Group Members Exclusive",
+			Region:   inttypes.ResourceRegionDefault(),
+			Identity: inttypes.RegionalParameterizedIdentity([]inttypes.IdentityAttribute{
+				inttypes.StringIdentityAttribute("directory_id", true),
+				inttypes.StringIdentityAttribute(names.AttrGroupName, true),
+				inttypes.StringIdentityAttribute("member_realm", false),
+			}),
+			Import: inttypes.FrameworkImport{
+				WrappedImport: true,
+				ImportID:      groupMembersExclusiveImportID{},
+			},
+		},
+		{
 			Factory:  newUserResource,
 			TypeName: "aws_directoryservicedata_user",
 			Name:     "User",
