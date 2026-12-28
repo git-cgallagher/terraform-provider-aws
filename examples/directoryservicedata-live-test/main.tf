@@ -25,8 +25,9 @@ provider "aws" {
 
   default_tags {
     tags = {
+      # Directory Service allows no commas in tag values.
       Name    = "tf-acc-shared-directory"
-      Purpose = "one-time provider acceptance test, safe to delete"
+      Purpose = "one-time provider acceptance test - safe to delete"
     }
   }
 }
