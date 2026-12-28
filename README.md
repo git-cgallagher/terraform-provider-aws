@@ -13,7 +13,7 @@
 # Terraform AWS Provider
 
 > [!WARNING]
-> **This is an unofficial fork, and its additions are UNTESTED against AWS.**
+> **This is an unofficial fork, and its additions have had only one test run against AWS.**
 >
 > This fork of [`hashicorp/terraform-provider-aws`](https://github.com/hashicorp/terraform-provider-aws) adds three resources and some arguments that are not in the official provider:
 >
@@ -22,7 +22,7 @@
 > - `aws_directoryservicedata_group_members_exclusive`: sets the full list of a group's members, and removes any others
 > - `aws_directoryservicedata_user` and `aws_directoryservicedata_group`: further attributes such as description, title and telephone number, plus service principal names and disabling for users
 >
-> Their acceptance tests (`TestAccDirectoryServiceData*`, `TestAccDSUserPassword_*`) are written but **have never been run**, because they need a real AWS Managed Microsoft AD. [`examples/directoryservicedata-live-test`](examples/directoryservicedata-live-test/) runs them against a single directory. They have only been checked offline: unit tests, linters, `terraform plan` with a local build, and a full apply/destroy cycle against an in-memory fake of the AWS APIs. Behavior against real directories is unverified, so don't rely on them for anything that matters until the acceptance tests pass.
+> Their acceptance tests passed on December 28, 2026 against one real AWS Managed Microsoft AD (Standard edition, us-east-1): 50 tests, using [`examples/directoryservicedata-live-test`](examples/directoryservicedata-live-test/). Not tested: members from a trusted domain, Enterprise edition, Simple AD, large groups, and the generated `_Identity_` and `_List_` tests.
 >
 > These additions are not affiliated with or supported by HashiCorp, and have not been submitted upstream. Everything else in this repository is upstream's code. For the official provider, use [`hashicorp/aws`](https://registry.terraform.io/providers/hashicorp/aws/latest).
 
