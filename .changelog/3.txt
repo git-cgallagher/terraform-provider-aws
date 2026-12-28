@@ -1,0 +1,15 @@
+```release-note:new-resource
+aws_directoryservicedata_group_members_exclusive
+```
+
+```release-note:enhancement
+resource/aws_directoryservicedata_group: Add `other_attributes` argument
+```
+
+```release-note:enhancement
+resource/aws_directoryservicedata_user: Add `other_attributes` and `service_principal_names` arguments
+```
+
+```release-note:enhancement
+resource/aws_directoryservicedata_user: Support disabling a user by setting `enabled` to `false`
+```
