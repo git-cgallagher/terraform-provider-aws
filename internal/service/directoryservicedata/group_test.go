@@ -232,12 +232,11 @@ func TestAccDirectoryServiceDataGroup_otherAttributes(t *testing.T) {
 			{
 				Config: testAccGroupConfig_arguments(rName, domainName, samAccountName, `
   other_attributes = {
-    description              = "Acceptance test group"
-    displayName              = "Test Group"
-    facsimileTelephoneNumber = "+1 555 0101"
-    info                     = "Created by an acceptance test"
-    mail                     = "`+acctest.DefaultEmailAddress+`"
-    wWWHomePage              = "https://example.com"
+    description = "Acceptance test group"
+    displayName = "Test Group"
+    info        = "Created by an acceptance test"
+    mail        = "`+acctest.DefaultEmailAddress+`"
+    wWWHomePage = "https://example.com"
   }
 `),
 				ConfigPlanChecks: resource.ConfigPlanChecks{

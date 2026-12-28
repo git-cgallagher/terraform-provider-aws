@@ -50,10 +50,11 @@ var (
 		"title",
 		"wWWHomePage",
 	}
+	// AWS documents facsimileTelephoneNumber for groups too, but rejects any request
+	// that names it, reads included.
 	groupOtherAttributeNames = []string{
 		names.AttrDescription,
 		"displayName",
-		"facsimileTelephoneNumber",
 		"info",
 		"mail",
 		"wWWHomePage",

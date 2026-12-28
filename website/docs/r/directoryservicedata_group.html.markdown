@@ -46,7 +46,6 @@ The keys of `other_attributes` are LDAP display names, matched without regard to
 | --- | --- |
 | `description` | Description |
 | `displayName` | Display name |
-| `facsimileTelephoneNumber` | Fax number |
 | `info` | Notes |
 | `mail` | Email address |
 | `wWWHomePage` | Web page |
